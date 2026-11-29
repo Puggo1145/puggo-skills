@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+import path from 'node:path';
+import {
+  addBlocks,
+  BLOCK_CATALOG,
+  buildWorkspace,
+  cleanWorkspaces,
+  initWorkspace,
+  listWorkspaces,
+  openInBrowser,
+  resolveWorkspaceDir,
+  validateWorkspace,
+} from '../lib/cli.mjs';
+
+function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok.startsWith('--')) {
+      const eq = tok.indexOf('=');
+      if (eq !== -1) {
+        flags[tok.slice(2, eq)] = tok.slice(eq + 1);
+      } else {
+        const key = tok.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positional.push(tok);
+    }
+  }
+  return { positional, flags };
+}
+
+function printHelp() {
+  console.log(`explain-virtually — Build self-contained interactive visual explanations
+
+Usage:
+  explain-virtually init <slug> [--title "..."] [--lang zh|en] [--blocks a,b] [--dir <path>] [--force]
+  explain-virtually add <slug|dir> <block...> [--force]
+  explain-virtually blocks
+  explain-virtually validate <slug|dir>
+  explain-virtually build <slug|dir> [--out <file.html>] [--no-remote-fonts]
+  explain-virtually open <slug|dir> [--out <file.html>] [--no-build] [--no-remote-fonts] [--dry-run]
+  explain-virtually list
+  explain-virtually clean [--keep 5]
+
+Examples:
+  EV="<skill-dir>/bin/explain-virtually"
+  $EV init auth-flow --title "OAuth Token Refresh" --lang zh
+  # Edit explain.js (and optionally tweak blocks/*.js in the workspace)
+  $EV open auth-flow
+`);
+}
+
+function main() {
+  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const cmd = positional[0];
+
+  if (!cmd || cmd === 'help' || flags.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  try {
+    if (cmd === 'blocks') {
+      for (const b of BLOCK_CATALOG) {
+        console.log(`${b.name.padEnd(14)} ${b.summary}`);
+      }
+      return;
+    }
+
+    if (cmd === 'init') {
+      const slug = positional[1];
+      const blocks = typeof flags.blocks === 'string' ? flags.blocks.split(',').filter(Boolean) : undefined;
+      const res = initWorkspace({
+        slug,
+        title: typeof flags.title === 'string' ? flags.title : undefined,
+        lang: typeof flags.lang === 'string' ? flags.lang : undefined,
+        dir: typeof flags.dir === 'string' ? flags.dir : undefined,
+        blocks,
+        force: Boolean(flags.force),
+      });
+      console.log(`Initialized workspace: ${res.workspaceDir}`);
+      console.log(`  edit:   ${res.explainFile}`);
+      console.log(`  blocks: ${res.blocks.join(', ')} (copied locally — edit freely)`);
+      return;
+    }
+
+    if (cmd === 'add') {
+      const target = positional[1];
+      const names = positional.slice(2);
+      if (!target || !names.length) {
+        throw new Error('Usage: explain-virtually add <slug|dir> <block...>');
+      }
+      const res = addBlocks({ target, blocks: names, force: Boolean(flags.force) });
+      if (res.copied.length) console.log(`Added blocks: ${res.copied.join(', ')}`);
+      if (res.skipped.length) console.log(`Skipped existing (use --force to overwrite): ${res.skipped.join(', ')}`);
+      return;
+    }
+
+    if (cmd === 'validate') {
+      const dir = resolveWorkspaceDir(positional[1]);
+      const res = validateWorkspace(dir);
+      if (res.warnings.length) {
+        for (const w of res.warnings) console.warn(`WARN: ${w}`);
+      }
+      if (!res.ok) {
+        for (const e of res.errors) console.error(`ERROR: ${e}`);
+        process.exit(1);
+      }
+      console.log(`OK: ${res.stats.modules} module(s), ${res.stats.steps} step(s), blocks=[${res.stats.blocks.join(', ')}]`);
+      return;
+    }
+
+    if (cmd === 'build') {
+      const res = buildWorkspace({
+        target: positional[1],
+        outPath: typeof flags.out === 'string' ? flags.out : undefined,
+        skipValidate: Boolean(flags['no-validate']),
+        remoteFonts: !flags['no-remote-fonts'],
+      });
+      for (const w of res.warnings) console.warn(`WARN: ${w}`);
+      console.log(`Built: ${res.htmlPath} (${(res.bytes / 1024).toFixed(1)} KB)`);
+      if (res.stats) {
+        console.log(`  modules: ${res.stats.modules}, steps: ${res.stats.steps}, blocks: ${res.stats.blocks.join(', ')}`);
+      }
+      return;
+    }
+
+    if (cmd === 'open') {
+      let htmlPath;
+      if (flags['no-build']) {
+        const dir = resolveWorkspaceDir(positional[1]);
+        htmlPath = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(dir, 'index.html');
+      } else {
+        const built = buildWorkspace({
+          target: positional[1],
+          outPath: typeof flags.out === 'string' ? flags.out : undefined,
+          remoteFonts: !flags['no-remote-fonts'],
+        });
+        for (const w of built.warnings) console.warn(`WARN: ${w}`);
+        htmlPath = built.htmlPath;
+      }
+      const res = openInBrowser(htmlPath, { dryRun: Boolean(flags['dry-run']) });
+      console.log(`${res.opened ? 'Opened' : 'Ready'}: ${res.htmlPath}`);
+      return;
+    }
+
+    if (cmd === 'list') {
+      const items = listWorkspaces();
+      if (!items.length) {
+        console.log('No explanations yet.');
+        return;
+      }
+      for (const it of items) {
+        const status = it.hasHtml ? 'built' : 'draft';
+        console.log(`${it.slug.padEnd(28)} [${status}]  ${it.dir}`);
+      }
+      return;
+    }
+
+    if (cmd === 'clean') {
+      const keep = flags.keep !== undefined ? Number(flags.keep) : 5;
+      const res = cleanWorkspaces({ keep });
+      console.log(`Kept ${res.kept}, removed ${res.deleted.length} workspace(s).`);
+      return;
+    }
+
+    throw new Error(`Unknown command "${cmd}". Run --help for usage.`);
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+main();
