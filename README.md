@@ -6,6 +6,7 @@ Personal agent skills. Each skill lives in its own directory with a `SKILL.md`.
 
 - [`discussable-code-review`](./discussable-code-review) — subagent review-and-repair loop for uncommitted workspace changes
 - [`let-react-solid`](./let-react-solid) — SOLID principles for structuring React components
+- [`explain-virtually`](./explain-virtually) - Turn system, architecture, and code mechanism questions into interactive step-by-step visual HTML walkthroughs.
 
 ## Install
 
